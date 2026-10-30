@@ -5,7 +5,7 @@ from pathlib import Path
 from krita import DockWidgetFactory, DockWidgetFactoryBase, Extension, Krita, Window  # type: ignore
 from PyQt5.QtWidgets import QAction
 
-from . import __version__, eventloop
+from . import __version__, base_layer, eventloop
 from .captions.bridge import bridge as caption_bridge
 from .captions.docker import CaptionsDocker
 from .model.model import Workspace
@@ -99,6 +99,7 @@ class AIToolsExtension(Extension):
         )
         self._create_action(window, "toggle_workspace", actions.toggle_workspace)
         self._create_action(window, "toggle_edit_mode", actions.toggle_edit_mode)
+        base_layer.install(window)
 
 
 Krita.instance().addExtension(AIToolsExtension(Krita.instance()))

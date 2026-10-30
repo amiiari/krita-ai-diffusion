@@ -5,14 +5,15 @@ is saved: anything else open is a real deliverable that saving would flatten lay
 The Content Manager presses it remotely through a request file in DATA_DIR; the bridge polls
 for it whenever Krita runs (it used to live in the Save All docker, so a closed docker meant
 no answer). A JSON body picks another action (style_test, svg_probe, ui_text_test,
-add_text_active) -- the in-Krita checks of the caption pipeline.
+add_text_active, base_layer_active) -- the in-Krita checks of the caption pipeline and the
+Layers docker's base layer button.
 """
 
 import json
 import os
 
 from krita import Krita
-from PyQt5.QtCore import QObject, QTimer, pyqtSignal
+from PyQt5.QtCore import QElapsedTimer, QObject, QTimer, pyqtSignal
 
 from ..util import client_logger as log
 from . import DATA_DIR
@@ -90,10 +91,16 @@ class Bridge(QObject):
                 res = self._ui_text_test(payload.get("variant", "current"))
             elif action == "add_text_active":
                 res = self._add_text_active(payload.get("text", "test"))
+            elif action == "base_layer_active":
+                res = self._base_layer_active()
             else:
                 res = self.save_all()
         except Exception as e:
             res = {"saved": 0, "unchanged": 0, "skipped": 0, "error": str(e)}
+        if res is not None:  # None: the action writes its own result later
+            self._write_result(res)
+
+    def _write_result(self, res):
         try:
             with open(BRIDGE_RESULT, "w", encoding="utf-8") as f:
                 json.dump(res, f)
@@ -139,6 +146,55 @@ class Bridge(QObject):
         cfg = cs.load_config()
         _v, err = cs.add_text(doc, text, cfg["text_presets"][0], "#ffffff")
         return {"test": "add_text_active", "doc": doc.fileName(), "style_error": err}
+
+    def _base_layer_active(self):
+        """Click the Layers docker's base layer button on the ACTIVE document, then report the
+        stack it leaves (bottom first) and every change of the active layer over the next few
+        seconds. Sampled from the main event loop, as the user sees it: Krita re-selects a
+        lifted layer only once control is back there. Writes its own result (returns None)."""
+        from PyQt5.QtWidgets import QToolButton
+
+        from .. import base_layer
+
+        app = Krita.instance()
+        doc = app.activeDocument()
+        button = app.activeWindow().qwindow().findChild(QToolButton, "ai_diffusion_base_layer")
+        out = {
+            "test": "base_layer_active",
+            "doc": doc.fileName() if doc else None,
+            "button": None if button is None else button.isVisible(),
+            "lanczos": "Lanczos3" in app.filterStrategies(),
+        }
+        if not (doc and button and button.isVisible()):
+            return {**out, "error": "no active document with the button showing"}
+        button.click()
+        timeline, clock = [], QElapsedTimer()
+        clock.start()
+
+        def sample():
+            node = doc.activeNode()
+            name = node.name() if node else None
+            if not timeline or timeline[-1][1] != name:
+                timeline.append([clock.elapsed(), name])
+            if clock.elapsed() < 5000:
+                return
+            self._sampler.stop()
+            nodes = doc.topLevelNodes()
+            base = [n.bounds() for n in nodes if n.name() == base_layer.LAYER_NAME]
+            self._write_result({
+                **out,
+                "timeline": timeline,
+                "layers": [n.name() for n in nodes],
+                "active": name,
+                "bounds": [base[0].x(), base[0].y(), base[0].width(), base[0].height()]
+                if base
+                else None,
+                "size": [doc.width(), doc.height()],
+            })
+
+        self._sampler = QTimer(self)
+        self._sampler.timeout.connect(sample)
+        self._sampler.start(25)
 
     def _ui_text_test(self, variant):
         """Reproduce the user's crash path: a document WITH a real view (the
