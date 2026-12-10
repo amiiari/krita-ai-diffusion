@@ -433,6 +433,10 @@ def apply_parameters(model: DocumentModel, text: str):
     # Remember the metadata the file came with. Saving the document overwrites the file, so
     # this is the only opportunity to capture it.
     model.source_metadata = text
+    try:  # the image's own seed, as Forge's paste sets it
+        model.seed = int(stagehand.params(text)["Seed"])
+    except (KeyError, ValueError):
+        pass
 
     if stagehand.is_stagehand(text):
         base, negative, cards, generation = stagehand.parse(text)

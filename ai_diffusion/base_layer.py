@@ -2,8 +2,8 @@
 edit doc's Hires and ADetailer layers (batch-processing-neo's 1r3 -> 1r3-hires ->
 1r3-hires-adetailer chain) - for the spots where the hires pass itself went wrong.
 
-A button in Krita's own Layers docker, shown only while the active document is named NrM...
-(the Content Manager's 1r3.ora, or 1r3-hires-adetailer.png opened directly) and its plain
+A button in Krita's own Layers docker, shown while the active document is named NrM...
+(1r3.png itself, the Content Manager's 1r3.ora, or 1r3-hires-adetailer.png) and its plain
 1r3.png sits next to it. The docker isn't this plugin's: the button is placed by Krita's
 internal widget names (KisLayerBox, bnDelete; Krita 5.2). If an update renames them the
 button just doesn't appear, and the log says so.
@@ -21,8 +21,9 @@ from PyQt5.QtWidgets import QAbstractButton, QDockWidget, QLayout, QToolButton
 from .util import client_logger as log
 
 LAYER_NAME = "Base (Lanczos upscale)"
-# `<image>r<revision>` with any pipeline suffix: 1r3, 10r13, 1r3-hires-adetailer
-_REVISION_RE = re.compile(r"^(\d+r\d+)(?:-.+)?$", re.IGNORECASE)
+# `<image>r<revision>` with any pipeline suffix: 1r3, 10r13, 1r3-hires-adetailer; comic panels
+# 15.1r3; test prefixes nsfw1r1; and a stray tail after the revision (11r3png-hires -> 11r3)
+_REVISION_RE = re.compile(r"^([a-z]*\d+(?:\.\d+)?r\d+)(?:\D.*)?$", re.IGNORECASE)
 _EXTS = (".png", ".jpg", ".jpeg", ".webp")
 # Each window's Window wrapper and button callbacks. Held here because nothing else on the
 # Python side does: the garbage collector freed them while Krita still called them (crash
@@ -31,17 +32,40 @@ _installed: list = []
 
 
 def base_image(doc_path: str) -> str | None:
-    """The plain NrM image next to `doc_path`, or None: not NrM-named, no such file, or the
-    document is that image itself."""
+    """The plain NrM image next to `doc_path` (the document itself when it is that image, so
+    its saved pixels can be put back under edits), or None: not NrM-named or no such file."""
     folder, name = os.path.split(doc_path or "")
     m = _REVISION_RE.match(os.path.splitext(name)[0])
     if not m:
         return None
     for ext in _EXTS:
         path = os.path.join(folder, m.group(1) + ext)
-        if os.path.isfile(path) and os.path.normcase(path) != os.path.normcase(doc_path):
+        if os.path.isfile(path):
             return path
     return None
+
+
+def put_at_bottom(root, layer, nodes, active):
+    """Add `layer` under every node in `nodes` (root's children, bottom first). Returns the
+    layer to keep active: `active`, or the copy that replaced it.
+
+    addChildNode only places a layer ABOVE another (None = the very top). Taking the bottom
+    layer out and adding that same node back over the new one made Krita re-parent a layer it
+    still thought had a parent (SAFE ASSERTs "!m_d->parent || !parent" and "aboveThis", 8 times
+    2026-10-30..11-01). So nothing is ever re-added: the layer goes in above the bottom one, a
+    fresh copy of the bottom one above that, and the original is removed."""
+    if not nodes:
+        root.addChildNode(layer, None)
+        return active
+    bottom = nodes[0]
+    root.addChildNode(layer, bottom)
+    copy = bottom.duplicate()
+    copy.setName(bottom.name())
+    root.addChildNode(copy, layer)
+    bottom.remove()
+    if active is not None and active.uniqueId() == bottom.uniqueId():
+        return copy
+    return active
 
 
 def add_base_layer(doc) -> str:
@@ -80,25 +104,17 @@ def add_base_layer(doc) -> str:
         doc.refreshProjection()
         return f"Replaced the base layer from {name}"
 
-    active = doc.activeNode()
     layer = doc.createNode(LAYER_NAME, "paintlayer")
     layer.setPixelData(pixels, 0, 0, w, h)
-    root = doc.rootNode()
-    nodes = doc.topLevelNodes()  # bottom first
-    if nodes:
-        # addChildNode only places a layer above another (None = the very top): so in it goes
-        # above the bottom layer, and that layer is lifted back over it
-        root.addChildNode(layer, nodes[0])
-        nodes[0].remove()
-        root.addChildNode(nodes[0], layer)
-    else:
-        root.addChildNode(layer, None)
+    active = put_at_bottom(doc.rootNode(), layer, doc.topLevelNodes(), doc.activeNode())
     doc.waitForDone()
-    if active is not None:
-        # Krita makes the lifted layer active once the move lands (a queued event, after
-        # this returns): put the user's layer back on the next turn of the event loop
-        QTimer.singleShot(0, lambda: doc.setActiveNode(active))
     doc.refreshProjection()
+    if active is not None:
+        # Krita activates the layers it just added on its own (queued, after this returns):
+        # put the user's layer back once it's safe - same wait as a new caption layer
+        from .captions.text import activate_later
+
+        activate_later(doc, active)
     return f"Added the base layer from {name}"
 
 

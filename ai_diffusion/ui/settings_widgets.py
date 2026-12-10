@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QScrollArea,
     QSizePolicy,
     QSlider,
@@ -368,7 +369,7 @@ class TextSetting(SettingWidget):
 class LineEditSetting(QWidget):
     value_changed = pyqtSignal()
 
-    def __init__(self, setting: Setting, parent=None):
+    def __init__(self, setting: Setting, parent=None, multiline=False):
         super().__init__(parent)
 
         layout = QVBoxLayout()
@@ -376,7 +377,11 @@ class LineEditSetting(QWidget):
         self.setLayout(layout)
         add_header(layout, setting)
 
-        self._edit = QLineEdit(self)
+        # multiline: text with line breaks (a style's prompt header)
+        self._multiline = multiline
+        self._edit = QPlainTextEdit(self) if multiline else QLineEdit(self)
+        if multiline:
+            self._edit.setMaximumHeight(80)
         self._edit.textChanged.connect(self._change_value)
         layout.addWidget(self._edit)
 
@@ -385,11 +390,14 @@ class LineEditSetting(QWidget):
 
     @property
     def value(self):
-        return self._edit.text()
+        return self._edit.toPlainText() if self._multiline else self._edit.text()
 
     @value.setter
     def value(self, v):
-        self._edit.setText(v)
+        if self._multiline:
+            self._edit.setPlainText(v)
+        else:
+            self._edit.setText(v)
 
 
 _default_switch_labels = (_("On"), _("Off"))

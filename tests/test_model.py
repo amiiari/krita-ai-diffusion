@@ -12,6 +12,7 @@ import pytest
 from krita import Document as MockKritaDocument
 from krita import Krita, Selection
 from PyQt5.QtCore import QByteArray, Qt
+from PyQt5.QtGui import QColor
 
 from ai_diffusion.backend.api import WorkflowInput, WorkflowKind
 from ai_diffusion.backend.client import CheckpointInfo, ClientEvent, ClientMessage
@@ -185,6 +186,7 @@ async def test_generate_references(workflows_dir: Path):
             "test_flux2.safetensors", Arch.flux2_4b
         )
         model.style = _make_style("test_flux2.safetensors")
+        model.edit_mode = False  # Flux 2 as text-to-image: the fork turns Edit on when it's picked
         model.strength = 1.0
 
         # Add an explicit reference control layer for layer "a"
@@ -409,37 +411,22 @@ async def test_job_queued_progress_error(workflows_dir: Path):
         assert "CUDA out of memory" in model.error.message
 
 
-@qtapp
-async def test_transparent_cuts_finish_in_order(workflows_dir: Path, monkeypatch):
-    """Results waiting for Forge's cut (the Transparent toggle) are delivered in job order:
-    a later job finishing first would cancel the earlier one. A warning comes once."""
-    from ai_diffusion import transparent
+def test_for_comfy_puts_transparency_on_grey():
+    """ComfyUI reads a transparent pixel as black: it gets grey there, opaque pixels unchanged."""
+    canvas = Image.create(Extent(100, 100), Qt.GlobalColor.white)
+    canvas.draw_image(
+        Image.create(Extent(10, 10), Qt.GlobalColor.transparent), (50, 50), BlendMode.replace
+    )
+    flat = DocumentModel._for_comfy(canvas)
+    assert flat.pixel(55, 55) == (128, 128, 128, 255)
+    assert flat.pixel(0, 0) == (255, 255, 255, 255)
 
-    delays = iter([0.05, 0.0])  # job1's cut is slower
 
-    async def cut(_forge, images):
-        await asyncio.sleep(next(delays))
-        return images
-
-    monkeypatch.setattr(transparent, "cut", cut)
-    krita_doc = Krita.instance().openDocument("test")
-    async with _model_env(krita_doc, workflows_dir) as (model, client):
-        model.transparent = True
-        jobs = []
-        for _ in range(2):
-            job = await _run_generate(model, client)
-            assert job.id is not None and job.params.cutout
-            client.push(ClientMessage(ClientEvent.queued, job.id))
-            await _wait_for_job_state(job, JobState.executing)
-            jobs.append(job)
-        finished = []
-        model.jobs.job_finished.connect(lambda j: finished.append(j.id))
-        images = ImageCollection([Image.create(Extent(512, 512))])
-        for job in jobs:
-            client.push(ClientMessage(ClientEvent.finished, job.id, images=images, error="w"))
-        await _wait_for_job_state(jobs[1], JobState.finished)
-        assert finished == [jobs[0].id, jobs[1].id]
-        assert jobs[0].state is JobState.finished  # not cancelled by job2
+def test_for_comfy_canvas_sized():
+    """A canvas-sized image read after its QImage was freed crashed Krita (access violation)."""
+    for _ in range(20):
+        canvas = Image.create(Extent(1536, 2048), Qt.GlobalColor.white)
+        assert DocumentModel._for_comfy(canvas).pixel(0, 0) == (255, 255, 255, 255)
 
 
 @qtapp
@@ -812,3 +799,81 @@ def test_job_metadata_keeps_forge_settings():
 
     fresh = SimpleNamespace(stagehand=None, source_metadata="", regions=regions)
     assert "Sampler: Alternative - Euler A" in job_metadata(fresh, job)  # type: ignore
+
+    # a Klein edit of a Forge image: the PNG keeps the image's own prompt, not the instruction
+    edit_meta = {**meta, "prompt": "make her hair red", "negative_prompt": "", "edit": True}
+    edit = SimpleNamespace(params=JobParams(Bounds(0, 0, 64, 64), "x", metadata=edit_meta, seed=1))
+    original = f"girl, beach\nNegative prompt: worst\n{forge}"
+    source = SimpleNamespace(stagehand=None, source_metadata=original)
+    assert job_metadata(source, edit) == original  # type: ignore
+
+
+def test_forge_inpaint_matches_forge_paste():
+    """Forge's paste renders an only-masked crop at the PNG info's Size and uses its Seed:
+    the Krita Forge button does the same, the output staying at the document's size."""
+    from types import SimpleNamespace
+
+    from ai_diffusion import stagehand
+    from ai_diffusion.persistence import apply_parameters
+
+    text = "beach\nNegative prompt: worst\nSteps: 30, Seed: 2209067936, Size: 768x1024, CFG scale: 4.5"
+    req = stagehand.payload(text, "img", "mask", 0.3, 5, 960, 1280, "t", only_masked=True)
+    assert (req["width"], req["height"], req["seed"]) == (768, 1024, 5)
+    whole = stagehand.payload(text, "img", "mask", 0.3, 5, 960, 1280, "t", only_masked=False)
+    assert (whole["width"], whole["height"]) == (960, 1280)  # whole picture: output = document
+    plain = stagehand.payload(text, "img", None, 0.3, 5, 960, 1280, "t")
+    assert (plain["width"], plain["height"]) == (960, 1280)
+    assert "override_settings" not in plain  # no Model in the PNG info: Forge keeps its own
+    anima = stagehand.payload(text + ", Model: anima_baseV10", "img", None, 0.3, 5, 960, 1280, "t")
+    assert anima["override_settings"] == {"sd_model_checkpoint": "anima_baseV10"}
+    assert anima["override_settings_restore_afterwards"] is False
+
+    regions = SimpleNamespace(positive="", negative="")
+    model = SimpleNamespace(seed=1, source_metadata="", stagehand=None, regions=regions)
+    apply_parameters(model, text)  # type: ignore
+    assert model.seed == 2209067936
+
+
+def test_edit_model_leaves_out_stagehand_cards():
+    """Klein takes an instruction: the cards' character tags must not be added to it."""
+    from types import SimpleNamespace
+
+    from ai_diffusion import stagehand
+    from ai_diffusion.backend.api import ConditioningInput
+    from ai_diffusion.model.model import DocumentModel
+
+    state = stagehand.State([stagehand.Card(1, "Lux", "lux, blue hair")], "")
+    for editing, has_card in ((False, True), (True, False)):
+        edit, main = object(), object()  # the edit prompt is a region tree of its own
+        active = edit if editing else main
+        fake = SimpleNamespace(
+            stagehand=state, active_regions=active, edit_regions=edit, _stagehand_cards=lambda _: state.cards
+        )
+        cond = ConditioningInput("make her hold a cup", "")
+        DocumentModel._add_stagehand_cards(fake, cond, None)  # type: ignore
+        assert ("blue hair" in cond.positive) == has_card
+
+
+@qtapp
+async def test_picking_a_style_switches_edit_mode(workflows_dir: Path):
+    """Klein edits as soon as it's picked; a style that can't edit by itself turns Edit off."""
+    krita_doc = Krita.instance().openDocument("test")
+    async with _model_env(krita_doc, workflows_dir) as (model, client):
+        client.models.checkpoints["klein.safetensors"] = CheckpointInfo("klein.safetensors", Arch.flux2_9b)
+        seen = []
+        model.style = _make_style("klein.safetensors")
+        seen.append((model.edit_mode, model.is_editing))
+        model.style = _make_style()  # sd15
+        seen.append((model.edit_mode, model.is_editing))
+        model.style = _make_style("klein.safetensors")
+        model.edit_mode = False  # the box still works by hand
+        seen.append((model.edit_mode, model.is_editing))
+        for _ in range(50):  # let the connection settle, or its teardown is cancelled
+            await asyncio.sleep(0)
+    assert seen == [(True, True), (False, False), (False, False)], seen
+
+
+def test_job_params_from_documents_with_the_transparent_toggle():
+    """Documents saved while the fork had a Transparent toggle store `cutout`: they still open."""
+    params = JobParams.from_dict({"bounds": [0, 0, 8, 8], "name": "x", "metadata": {}, "cutout": True})
+    assert params.bounds == Bounds(0, 0, 8, 8)

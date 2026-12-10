@@ -721,6 +721,7 @@ class StylePresets(SettingsTab):
 
         add("loras", LoraList(StyleSettings.loras, self))
         add("style_prompt", LineEditSetting(StyleSettings.style_prompt, self))
+        add("prompt_header", LineEditSetting(StyleSettings.prompt_header, self, multiline=True))
         add("negative_prompt", LineEditSetting(StyleSettings.negative_prompt, self))
 
         self._edit_style = add(

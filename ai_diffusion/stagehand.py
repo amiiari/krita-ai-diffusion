@@ -29,7 +29,9 @@ Plain Python apart from the State's signal: python ai_diffusion/stagehand.py che
 from __future__ import annotations
 
 import json
+import logging
 import math
+import os
 import re
 from dataclasses import asdict, dataclass, field
 
@@ -269,11 +271,13 @@ def job_name(chosen: list[Card], strength: float, masked: bool):
     return f"Forge {'inpaint' if masked else 'img2img'} {round(strength * 100)}%: {who}"
 
 
-def reference_args(infotext: str):
+def reference_args(infotext: str, exists=os.path.isfile):
     """Precise Reference's script args for the image's references, or None without any --
     its args_from_infotext: [4 x (image, type, strength, fidelity), ADetailer (old), on,
     4 x (for, in Hires, in ADetailer)]. Forge's API drops the image when it pastes infotext,
-    so the paths (its kept copies, on Forge's disk) go as args; the script loads them."""
+    so the paths (its kept copies, on Forge's disk) go as args; the script loads them.
+    A copy that's gone is left out: Forge would fail on it and drop every reference.
+    ponytail: checks Krita's disk, which is Forge's while Forge runs on this machine."""
     p = params(infotext)
     legacy = p.get("PR in ADetailer", "False")
 
@@ -286,8 +290,12 @@ def reference_args(infotext: str):
     cards, extras = [], []
     for n in range(1, REFS + 1):
         old = f"PR {n} image" in p and f"PR {n} hires" not in p
+        path = p.get(f"PR {n} image") or None
+        if path and not exists(path):
+            logging.getLogger("krita.ai_diffusion.client").warning(f"Precise Reference {n}: {path} is gone")
+            path = None
         cards += [
-            p.get(f"PR {n} image") or None,
+            path,
             p.get(f"PR {n} type", "Character"),
             number(f"PR {n} strength", 1.0),
             number(f"PR {n} fidelity", 1.0),
@@ -315,18 +323,26 @@ def payload(
     only_masked: bool = True,
     padding: int = 32,
     mask_blur: int = 4,
-    transparent: bool = False,
 ):
     """Forge img2img request: settings and characters from the PNG info, the rest from Krita.
     With a mask it's Forge's "Inpaint masked, original content", Only masked by default
     (Stagehand moves the characters' places into the crop's frame). `task_id` is how Forge's
     progress tells this job apart from someone else's on a shared Forge.
 
-    Forge applies `infotext` like its paste button -- sampler, steps, model and the scripts'
-    fields -- except img2img's own fields, which have no API names there: the prompts (with
+    Forge applies `infotext` like its paste button -- sampler, steps and the scripts' fields --
+    except the model (sent as an override, see below) and img2img's own fields, which have no API names there: the prompts (with
     the Character lines Stagehand reads), CFG and Shift are sent explicitly."""
     positive, negative, _settings = sections(text)
     pasted = params(text)
+    if mask_b64 and only_masked:
+        # Forge renders the masked crop at width x height. Its paste sets those to the PNG
+        # info's Size (the model's base resolution); the document's size would render it at
+        # the hires/upscaled size, past what the model handles well. The output keeps the
+        # document's size either way.
+        try:
+            width, height = (int(v) for v in pasted["Size"].split("x"))
+        except (KeyError, ValueError):
+            pass
     request = {
         "prompt": positive,
         "negative_prompt": negative,
@@ -352,6 +368,11 @@ def payload(
             request[key] = float(pasted[label])
         except (KeyError, ValueError):
             pass
+    if model := pasted.get("Model"):
+        # Forge's "disable weights auto swap" makes it ignore the infotext's model: ask for the
+        # image's model outright, and keep it loaded after (swapping back costs a second load)
+        request["override_settings"] = {"sd_model_checkpoint": model}
+        request["override_settings_restore_afterwards"] = False
     if mask_b64:
         request.update(
             mask=mask_b64,
@@ -361,9 +382,10 @@ def payload(
             inpainting_mask_invert=0,
             mask_blur=mask_blur,
         )
-    # always explicit: args sent win over a "Transparent background: True" in the infotext, so
-    # Krita's toggle decides (an input with transparency still turns it on, Stagehand-side)
-    scripts = {"Transparent": {"args": [bool(transparent)]}}
+    # always off, explicitly: args sent win over a "Transparent background: True" in the
+    # infotext (Krita has no Transparent toggle; an input with transparency still turns it on,
+    # Stagehand-side)
+    scripts = {"Transparent": {"args": [False]}}
     if refs := reference_args(text):
         scripts["Precise Reference"] = {"args": refs}
     request["alwayson_scripts"] = scripts
@@ -458,7 +480,8 @@ if __name__ == "__main__":
     # quoted values (Windows paths have colons) and Precise Reference's args
     pr = 'p\nSteps: 30, PR 1 image: "C:\\\\refs\\\\a b.png", PR 1 strength: 0.77, PR 1 for: Character 2'
     assert is_stagehand(pr) and params(pr)["PR 1 image"] == "C:\\refs\\a b.png"
-    args = reference_args(pr)
+    assert reference_args(pr) is None  # the file isn't there: no reference, not a broken one
+    args = reference_args(pr, exists=lambda _: True)
     assert len(args) == REFS * 4 + 2 + REFS * 3 and args[:4] == [
         "C:\\refs\\a b.png",
         "Character",
@@ -467,6 +490,7 @@ if __name__ == "__main__":
     ]
     assert args[16:20] == [False, True, "Character 2", True], args[16:20]  # an old image: in Hires
     assert reference_args(info) is None
+    real = pr.replace("C:\\\\refs\\\\a b.png", __file__.replace("\\", "\\\\"))  # a file that's there
     # the request: inpaint only with a mask; the task id, batch count and inpaint settings
     assert "mask" not in payload("t", "img", None, 0.5, 7, 64, 64, "id")
     inpaint = payload(
@@ -484,13 +508,10 @@ if __name__ == "__main__":
     )
     assert (
         "Precise Reference" not in inpaint["alwayson_scripts"]
-        and payload(pr, "i", None, 1, 7, 8, 8, "x")["alwayson_scripts"]["Precise Reference"]
+        and payload(real, "i", None, 1, 7, 8, 8, "x")["alwayson_scripts"]["Precise Reference"]
     )
-    assert payload(pr, "i", None, 1, 7, 8, 8, "x", transparent=True)["alwayson_scripts"]["Transparent"] == {
-        "args": [True]
-    }
     off = payload(pr + ", Transparent background: True", "i", None, 1, 7, 8, 8, "x")
-    assert off["alwayson_scripts"]["Transparent"] == {"args": [False]}  # the toggle, not the paste
+    assert off["alwayson_scripts"]["Transparent"] == {"args": [False]}  # never the paste
     # the fields Forge's img2img API doesn't take from infotext
     assert inpaint["prompt"].endswith("source#hug") and inpaint["negative_prompt"].endswith(
         "tan, dark skin"

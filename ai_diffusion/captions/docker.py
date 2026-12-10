@@ -89,11 +89,28 @@ class CaptionsDocker(DockWidget):
 
         self.thoughts = _button("Thoughts", "Insert the thought bubbles (thoughts.kra)", root)
         self.thoughts.clicked.connect(self.add_thoughts)
+        self.iphone = _button(
+            "iPhone",
+            "Frame the image in the iPhone camera screen: grows the canvas, image in the"
+            f" viewfinder ({os.path.basename(stamps.IPHONE_ASSET)} in the stamps folder)",
+            root,
+        )
+        self.iphone.clicked.connect(self.add_iphone)
+        self.snapchat = _button(
+            "Snap",
+            "Add the Snapchat UI as editable layers (name, time and caption text stay text),"
+            f" scaled to the image ({os.path.basename(stamps.SNAPCHAT_ASSET)} in the stamps folder)",
+            root,
+        )
+        self.snapchat.clicked.connect(self.add_snapchat)
+        self.grid = _button("#", "iPhone grid lines (rule of thirds) on / off", root, False)
+        self.grid.setCheckable(True)
+        self.grid.toggled.connect(self.toggle_grid)
         folder = _button("Folder", f"Open the stamps folder: {stamps.ASSETS_DIR}", root, False)
         folder.clicked.connect(self.open_assets)
         refresh = _button("⟳", "Reload the stamps", root, False)
         refresh.clicked.connect(self.reload)
-        outer.addLayout(_row(self.thoughts, folder, refresh))
+        outer.addLayout(_row(self.thoughts, self.iphone, self.grid, self.snapchat, folder, refresh))
 
         self.stamp_list = QListWidget(root)
         self.stamp_list.setViewMode(QListWidget.ViewMode.IconMode)
@@ -202,6 +219,10 @@ class CaptionsDocker(DockWidget):
         thoughts = stamps._thoughts_asset()
         self.thoughts.setEnabled(thoughts is not None)
         skip = {os.path.basename(thoughts).lower()} if thoughts else set()
+        self.iphone.setEnabled(os.path.exists(stamps.IPHONE_ASSET))
+        skip.add(os.path.basename(stamps.IPHONE_ASSET).lower())  # has its own button
+        self.snapchat.setEnabled(os.path.exists(stamps.SNAPCHAT_ASSET))
+        skip.add(os.path.basename(stamps.SNAPCHAT_ASSET).lower())  # has its own button
         for f in sorted(os.listdir(stamps.ASSETS_DIR), key=str.lower):
             low = f.lower()
             if low in skip:
@@ -234,6 +255,18 @@ class CaptionsDocker(DockWidget):
             QMessageBox.warning(None, "Stamps", f"thoughts.kra not found in:\n{stamps.ASSETS_DIR}")
             return
         stamps.insert_kra(doc, path)
+
+    def add_iphone(self):
+        if doc := self._doc():
+            stamps.insert_iphone(doc, self.grid.isChecked())
+
+    def add_snapchat(self):
+        if doc := self._doc():
+            stamps.insert_kra_layers(doc, stamps.SNAPCHAT_ASSET)
+
+    def toggle_grid(self, on: bool):
+        if doc := Krita.instance().activeDocument():
+            stamps.set_iphone_grid(doc, on)
 
     def insert_stamp(self, item: QListWidgetItem):
         if doc := self._doc():

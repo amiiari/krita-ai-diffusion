@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import random
 import re
+from collections.abc import Iterable
 from typing import NamedTuple
 
 from .backend.api import ConditioningInput, LoraInput, RegionInput
@@ -320,6 +321,35 @@ def lora_name(name: str):
     """A LoRA file id or tag as "folder/name": forward slashes, lower case, no .safetensors."""
     name = name.replace("\\", "/").lower()
     return name.removesuffix(".safetensors")
+
+
+def _header_key(line: str):
+    """A header line compared without its LoRA strengths, spacing and trailing comma."""
+    line = re.sub(r"(<lora:[^:<>]+):[^<>]*>", r"\1>", line, flags=re.IGNORECASE)
+    return " ".join(line.lower().split()).rstrip(", ")
+
+
+def swap_prompt_header(prompt: str, header: str, known_headers: Iterable[str]):
+    """The prompt with its leading header lines (any style's: LoRA, artist, quality tags) swapped
+    for `header`, the rest as it was. Picking the Illustrious style turns the Anima header into
+    the Illustrious one. A header that already is `header` stays as written, so a LoRA strength
+    you edited survives re-picking the style.
+    ponytail: only lines matching a style's header line exactly (strengths aside) count; a header
+    line you added tags to isn't recognised and the new header goes above it."""
+    known = {_header_key(l) for h in known_headers for l in h.splitlines() if l.strip()}
+    lines = prompt.split("\n")
+    n = 0
+    while n < len(lines) and lines[n].strip() and _header_key(lines[n]) in known:
+        n += 1
+    new = [l for l in header.strip("\n").split("\n") if l.strip()]
+    if [_header_key(l) for l in lines[:n]] == [_header_key(l) for l in new]:
+        return prompt
+    rest = lines[n:]
+    if not new:
+        return "\n".join(rest).lstrip("\n")
+    if not n and rest and rest[0].strip() and prompt.strip():
+        rest = [""] + rest  # her layout: a blank line under the header
+    return "\n".join(new + rest) if prompt.strip() else "\n".join(new)
 
 
 def normalize_lora_tags(prompt: str):

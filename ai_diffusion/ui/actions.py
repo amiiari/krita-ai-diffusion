@@ -67,8 +67,8 @@ def set_workspace(workspace: Workspace):
 
 def toggle_workspace():
     if model := root.model_for_active_document():
-        l = list(Workspace)
-        next = l[(l.index(model.workspace) + 1) % len(l)]
+        l = [Workspace.generation, Workspace.upscaling]  # the others are hidden in this fork
+        next = l[(l.index(model.workspace) + 1) % len(l)] if model.workspace in l else l[0]
         model.workspace = next
 
 

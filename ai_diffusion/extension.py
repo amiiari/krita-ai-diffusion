@@ -66,7 +66,12 @@ class AIToolsExtension(Extension):
         try:
             # Saving a copy (eg. "Save As" a png from a .kra) reports a filename which does
             # not belong to any open document, so fall back to the document being edited.
-            model = root.model_for_filename(filename) or root.model_for_active_document()
+            # Another open document can have the same filename (the old file you're saving over,
+            # opened to copy from): the active one, which is the one saving, wins.
+            active = root.model_for_active_document()
+            if active is None or active.document.filename != filename:
+                active = root.model_for_filename(filename) or active
+            model = active
             if model is not None:
                 export_prompt_to_file(model, filename)
         except Exception as e:

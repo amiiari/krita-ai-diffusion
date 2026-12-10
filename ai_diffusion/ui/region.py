@@ -245,6 +245,8 @@ class ActiveRegionWidget(QFrame):
             self._root.active_layer_changed.connect(self._update_links),
             self._new_region_button.clicked.connect(self._root.create_region_layer),
             self._root._model.translation_enabled_changed.connect(self._update_language),
+            self._root._model.edit_mode_changed.connect(lambda _: self._update_prompt_widgets()),
+            self._root._model.style_changed.connect(lambda _: self._update_prompt_widgets()),
         ]
         self._update_header()
         self._update_links()
@@ -356,11 +358,16 @@ class ActiveRegionWidget(QFrame):
     positive_hidden = False  # Stagehand's "Prompt" off: only the negative prompt shows
 
     @property
+    def is_editing(self):  # this box holds the edit prompt (Generation tab with Edit on)
+        return not self.is_slim and self._root is self._root._model.edit_regions
+
+    @property
     def has_negative(self):
-        return settings.show_negative_prompt and isinstance(self._region, RootRegion)
+        # edit models run at CFG 1, where the negative prompt does nothing
+        return settings.show_negative_prompt and isinstance(self._region, RootRegion) and not self.is_editing
 
     def update_settings(self, key: str, value):
-        if key in {"prompt_line_count", "prompt_line_count_live"}:
+        if key in {"prompt_line_count", "prompt_line_count_live", "prompt_line_count_edit"}:
             self._update_prompt_widgets()
         elif key == "show_negative_prompt":
             # hiding it only hides it: the document keeps (and uses) its negative prompt
@@ -413,7 +420,9 @@ class ActiveRegionWidget(QFrame):
             self._language_button.setToolTip(text)
 
     def _update_prompt_widgets(self):
-        if not self.is_slim:
+        if self.is_editing:
+            self.positive.line_count = settings.prompt_line_count_edit
+        elif not self.is_slim:
             self.positive.line_count = settings.prompt_line_count
         elif isinstance(self._region, Region):
             self.positive.line_count = 1
@@ -447,7 +456,7 @@ class ActiveRegionWidget(QFrame):
         if isinstance(self._region, RootRegion):
             r = self._region
             enabled = r.negative_enabled_live if self.is_slim else r.negative_enabled
-            self._negative_warning.setVisible(settings.show_negative_prompt and not enabled)
+            self._negative_warning.setVisible(self.has_negative and not enabled)
         else:
             self._negative_warning.setVisible(False)
 
@@ -469,6 +478,8 @@ class ActiveRegionWidget(QFrame):
         if 1 <= new_line_count <= theme.prompt_max_line_count:
             if self.is_slim:
                 settings.prompt_line_count_live = new_line_count
+            elif self.is_editing:
+                settings.prompt_line_count_edit = new_line_count
             else:
                 settings.prompt_line_count = new_line_count
             self._update_prompt_widgets()

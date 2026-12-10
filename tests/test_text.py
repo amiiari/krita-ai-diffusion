@@ -18,6 +18,7 @@ from ai_diffusion.text import (
     select_on_cursor_pos,
     str_index_to_char16_index,
     strip_prompt_comments,
+    swap_prompt_header,
 )
 
 
@@ -441,3 +442,26 @@ class TestSelectOnCursorPos:
         assert select_on_cursor_pos("(foo:1.3), bar, baz", 1) == (0, 9)
         assert select_on_cursor_pos("foo, (bar:1.1), baz", 6) == (5, 14)
         assert select_on_cursor_pos("foo, (bar:1.1) <bar:baz:1.0>", 16) == (15, 28)
+
+
+ANIMA = "<lora:amiiari-anima-v5.3:0.95>, @amiiari,\nmasterpiece, best quality, score_9, score_8, score_7,"
+ILLU = (
+    "<lora:amiiari_illustrious_v11:0.6>,\n(masterpiece, best quality:1.2), amazing quality, "
+    "absurdres,\nbeautiful face, perfect face,"
+)
+
+
+def test_swap_prompt_header():
+    body = "\n\nfrom above,\n1futa, solo,"
+    # anima -> illustrious: her header lines swapped, the rest as it was
+    assert swap_prompt_header(ANIMA + body, ILLU, [ANIMA, ILLU]) == ILLU + body
+    # and back, with the strength she edited in the illustrious LoRA not mattering
+    edited = ILLU.replace(":0.6>", ":0.8>")
+    assert swap_prompt_header(edited + body, ANIMA, [ANIMA, ILLU]) == ANIMA + body
+    # re-picking the same style keeps her edited strength
+    assert swap_prompt_header(edited + body, ILLU, [ANIMA, ILLU]) == edited + body
+    # no header yet: it goes on top, with her blank line under it
+    assert swap_prompt_header("1girl, cafe", ILLU, [ANIMA, ILLU]) == ILLU + "\n\n1girl, cafe"
+    # a style without a header takes the old one off (no anima LoRA on an SDXL model)
+    assert swap_prompt_header(ANIMA + body, "", [ANIMA, ILLU]) == "from above,\n1futa, solo,"
+    assert swap_prompt_header("", ILLU, [ANIMA, ILLU]) == ILLU

@@ -73,37 +73,62 @@ def foreground_hex():
         return "#ffffff"
 
 
-def activate_later(doc, node, delay_ms=200):
-    """Select a freshly added node AFTER the event loop has caught up.
+def activate_later(doc, node, tries=50):
+    """Select a freshly added node once Krita has really finished adding it.
 
-    Calling doc.setActiveNode() in the same breath as addChildNode() trips
-    SAFE ASSERT "shape" (kis_node_manager.cpp:164) on a document with a live
-    canvas - the canvas hasn't registered the new node's shape yet - and the
-    'recovered' broken state then crashes/freezes the text tool. Reproduced
-    and bisected 2026-07-17 via the ui_text_test bridge action."""
+    Calling doc.setActiveNode() before the canvas has registered the new
+    node's shape trips SAFE ASSERT "shape" (kis_node_manager.cpp:164), and the
+    'recovered' broken state crashes Krita later - the text tool (bisected
+    2026-07-17 via the ui_text_test bridge action), or a Move on the caption
+    (krita crashes 2026-09-23 and 2026-11-02, both MoveStrokeStrategy on an
+    image-less layer). A fixed 200 ms wait wasn't enough with twenty
+    2880x3840 documents open, so this waits for the real conditions:
+      - the document is still the one in front (selecting in a background
+        document is the same broken state),
+      - the node is still in it (not undone meanwhile),
+      - its image has nothing left to do (tryBarrierLock), then one more turn
+        of the event loop for the canvas's queued updates.
+    Gives up after `tries` x 100 ms: the caption is there, just not selected."""
     from PyQt5.QtCore import QTimer
 
-    def _go():
+    def _try(left):
         try:
-            doc.setActiveNode(node)
+            if doc != Krita.instance().activeDocument():
+                return
+            if doc.nodeByUniqueID(node.uniqueId()) is None:
+                return
+            if not doc.tryBarrierLock():  # still working: ask again shortly
+                if left:
+                    QTimer.singleShot(100, lambda: _try(left - 1))
+                return
+            doc.unlock()
+            QTimer.singleShot(0, _select)
         except Exception as e:  # doc/node gone in the meantime - nothing to select
             log.debug(f"Caption Studio: nothing to select ({e})")
 
-    QTimer.singleShot(delay_ms, _go)
+    def _select():
+        try:
+            if doc == Krita.instance().activeDocument() and doc.nodeByUniqueID(node.uniqueId()):
+                doc.setActiveNode(node)
+        except Exception as e:
+            log.debug(f"Caption Studio: nothing to select ({e})")
+
+    QTimer.singleShot(0, lambda: _try(tries))
 
 
-def add_text(doc, text, preset, color):
+def add_text(doc, text, preset, color, xy=None, name=None, style=True):
     """Create the caption text layer on doc. Returns (vector_layer, style_error);
     style_error is None unless the captured layer style failed to apply.
+    xy (default: centered, 80% down), name and style=False are for non-caption text
+    like the iPhone frame's clock.
 
     Module-level so the docker button and the bridge self-test run the exact
     same code path."""
     grp = caption_group(doc)
     lines = text.splitlines() or [text]
-    vlayer = doc.createVectorLayer("[cap] " + lines[0][:24])
+    vlayer = doc.createVectorLayer(name or "[cap] " + lines[0][:24])
 
-    x = doc.width() // 2
-    y = int(doc.height() * 0.8)
+    x, y = xy or (doc.width() // 2, int(doc.height() * 0.8))
     # This clones, attribute for attribute, the markup the RICH TEXT editor
     # itself saves (read from the user's own comic .kra text shapes):
     #  - krita:useRichText="true" is what makes double-click open the rich
@@ -122,7 +147,7 @@ def add_text(doc, text, preset, color):
     style_css = (
         "text-align: start;text-align-last: auto;"
         f"font-family: {preset['font']};font-size: {preset['size']};"
-        + ("font-weight: 700;" if preset.get("bold") else "")
+        + (f"font-weight: {preset.get('weight', 700)};" if preset.get("bold") else "")
     )
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:krita="{KRITA_NS}">'
@@ -140,7 +165,7 @@ def add_text(doc, text, preset, color):
     grp.addChildNode(vlayer, None)
 
     style_error = None
-    if os.path.exists(TEXT_STYLE_XML):
+    if style and os.path.exists(TEXT_STYLE_XML):
         try:
             with open(TEXT_STYLE_XML, encoding="utf-8") as f:
                 ok = vlayer.setLayerStyleFromAsl(f.read())

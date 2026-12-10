@@ -51,6 +51,14 @@ class StyleSettings:
         ),
     )
 
+    prompt_header = Setting(
+        _("Prompt Header"),
+        "",
+        _(
+            "The first lines of your prompt with this style (LoRA, artist, quality tags). Picking the style swaps them in for the previous style's header; the rest of the prompt stays."
+        ),
+    )
+
     negative_prompt = Setting(
         _("Negative Prompt"),
         "bad quality, low resolution, blurry",
@@ -124,6 +132,7 @@ class Style(QObject):
     checkpoints: list[str] = StyleSettings.checkpoints.default
     loras: list[dict[str, str | float | bool]]
     style_prompt: str = StyleSettings.style_prompt.default
+    prompt_header: str = StyleSettings.prompt_header.default
     negative_prompt: str = StyleSettings.negative_prompt.default
     vae: str = StyleSettings.vae.default
     clip_skip: int = StyleSettings.clip_skip.default

@@ -77,6 +77,7 @@ from ..text import (
     pattern_wildcard,
     select_on_cursor_pos,
     str_index_to_char16_index,
+    swap_prompt_header,
 )
 from ..util import ensure
 from . import actions, theme
@@ -394,6 +395,16 @@ class StyleSelectWidget(QWidget):
         if style is None or style == self._value:
             return
         self._value = style
+        # you picked it (loading a document doesn't come through here): its header replaces the
+        # previous style's at the top of the prompt, e.g. Anima's LoRA + quality lines become
+        # Illustrious's
+        client = root.connection.client_if_connected
+        # an edit style (Klein) writes to its own prompt: Anima's header stays as you left it
+        if (model := root.active_model) and not resolve_arch(style, client).supports_edit:
+            headers = [s.prompt_header for s in Styles.list() if s.prompt_header]
+            model.regions.positive = swap_prompt_header(
+                model.regions.positive, style.prompt_header, headers
+            )
         self.value_changed.emit(style)
 
     def change_quality(self):
@@ -897,15 +908,13 @@ class WorkspaceSelectWidget(QToolButton):
         menu = QMenu(self)
         menu.addAction(self._create_action(_("Generate"), Workspace.generation))
         menu.addAction(self._create_action(_("Upscale"), Workspace.upscaling))
-        menu.addAction(self._create_action(_("Live"), Workspace.live))
-        menu.addAction(self._create_action(_("Animation"), Workspace.animation))
-        menu.addAction(self._create_action(_("Graph"), Workspace.custom))
+        # Live, Animation and Graph are hidden in this fork (unused); the code stays upstream's
 
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.setMenu(menu)
         self.setPopupMode(QToolButton.InstantPopup)
         self.setToolTip(
-            _("Switch between workspaces: image generation, upscaling, live preview and animation.")
+            _("Switch between workspaces: image generation and upscaling.")
         )
         self.setMinimumWidth(int(self.sizeHint().width() * 1.6))
         self.value = Workspace.generation

@@ -62,12 +62,12 @@ class JobParams:
     frame: tuple[int, int, int] = (0, 0, 0)
     animation_id: str = ""
     resize_canvas: bool = False
-    cutout: bool = False  # cut the results' background out (transparent.py)
 
     @staticmethod
     def from_dict(data: dict[str, Any]):
         data["bounds"] = Bounds(*data["bounds"])
         data["regions"] = [JobRegion.from_dict(r) for r in data.get("regions", [])]
+        data.pop("cutout", None)  # the Transparent toggle's, in documents from Oct-Dec 2026
         if "metadata" not in data:  # older documents before version 1.26.0
             data["name"] = data.get("prompt", "")
             data["metadata"] = {}

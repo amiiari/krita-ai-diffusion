@@ -41,6 +41,7 @@ class StagehandWidget(QWidget):
         self._model: DocumentModel | None = None
         self._connection: QMetaObject.Connection | None = None
         self._selection_connection: QMetaObject.Connection | None = None
+        self._edit_connections: list[QMetaObject.Connection] = []
         self._box_buttons: list[QToolButton] = []  # enabled while part of the image is selected
         self._collapsed: set[int] = set()  # cards folded to their header (this session)
         self._prompts: list[TextPromptWidget] = []
@@ -125,16 +126,30 @@ class StagehandWidget(QWidget):
 
     @model.setter
     def model(self, model: DocumentModel):
-        for connection in (self._connection, self._selection_connection):
+        for connection in (self._connection, self._selection_connection, *self._edit_connections):
             if connection:
                 QObject.disconnect(connection)
         self._model = model
         self._collapsed.clear()
         self._connection = model.stagehand_changed.connect(self._rebuild)
+        self._edit_connections = [  # an edit model (Klein) doesn't use the cards: hide them
+            model.edit_mode_changed.connect(self._update_shown),
+            model.style_changed.connect(self._update_shown),
+        ]
         self._selection_connection = model.document.selection_bounds_changed.connect(
             self._update_box_buttons
         )
         self._rebuild()
+
+    @property
+    def _shown(self):
+        return bool(self._model and self._model.stagehand is not None and not self._model.is_editing)
+
+    def _update_shown(self, *_args):
+        shown = self._shown
+        self.setVisible(shown)
+        self.header.setVisible(shown)
+        self.main_prompt_hidden.emit(shown and settings.stagehand_hide_main_prompt)
 
     def resizeEvent(self, a0):
         super().resizeEvent(a0)
@@ -152,9 +167,7 @@ class StagehandWidget(QWidget):
         self._uc_buttons = []
         self._box_buttons = []
         state = self._model.stagehand if self._model else None
-        self.setVisible(state is not None)
-        self.header.setVisible(state is not None)
-        self.main_prompt_hidden.emit(state is not None and settings.stagehand_hide_main_prompt)
+        self._update_shown()
         if state is None:
             return
         with theme.SignalBlocker(self._forge), theme.SignalBlocker(self._main):
@@ -190,7 +203,7 @@ class StagehandWidget(QWidget):
         if key == "show_negative_prompt":  # also when changed in AI Diffusion's settings
             with theme.SignalBlocker(self._negative):
                 self._negative.setChecked(bool(value))
-            if self._model and self._model.stagehand is not None:  # the main negative with it
+            if self._shown:  # the main negative with it
                 self.main_prompt_hidden.emit(settings.stagehand_hide_main_prompt)
             # the characters' Undesired Content with it (those that have any)
             for button, card in self._uc_buttons:
