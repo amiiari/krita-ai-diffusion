@@ -291,6 +291,8 @@ def reference_args(infotext: str, exists=os.path.isfile):
     for n in range(1, REFS + 1):
         old = f"PR {n} image" in p and f"PR {n} hires" not in p
         path = p.get(f"PR {n} image") or None
+        if p.get(f"PR {n} type") == "Pose":  # it's laid over the whole image: wrong for a selection
+            path = None
         if path and not exists(path):
             logging.getLogger("krita.ai_diffusion.client").warning(f"Precise Reference {n}: {path} is gone")
             path = None
@@ -481,6 +483,7 @@ if __name__ == "__main__":
     pr = 'p\nSteps: 30, PR 1 image: "C:\\\\refs\\\\a b.png", PR 1 strength: 0.77, PR 1 for: Character 2'
     assert is_stagehand(pr) and params(pr)["PR 1 image"] == "C:\\refs\\a b.png"
     assert reference_args(pr) is None  # the file isn't there: no reference, not a broken one
+    assert reference_args(pr + ", PR 1 type: Pose", exists=lambda _: True) is None
     args = reference_args(pr, exists=lambda _: True)
     assert len(args) == REFS * 4 + 2 + REFS * 3 and args[:4] == [
         "C:\\refs\\a b.png",
