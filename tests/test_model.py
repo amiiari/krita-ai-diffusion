@@ -877,3 +877,41 @@ def test_job_params_from_documents_with_the_transparent_toggle():
     """Documents saved while the fork had a Transparent toggle store `cutout`: they still open."""
     params = JobParams.from_dict({"bounds": [0, 0, 8, 8], "name": "x", "metadata": {}, "cutout": True})
     assert params.bounds == Bounds(0, 0, 8, 8)
+
+
+@qtapp
+async def test_klein_pictures_are_numbered_and_sent(workflows_dir: Path):
+    """Add Picture: a hidden layer of its own (not part of the canvas), fitted inside the canvas;
+    named the way Klein's prompt says it ("image 2": image 1 is the canvas), and sent to Klein."""
+    krita_doc = Krita.instance().openDocument("test")
+    async with _model_env(krita_doc, workflows_dir) as (model, client):
+        client.models.checkpoints["klein.safetensors"] = CheckpointInfo("klein.safetensors", Arch.flux2_9b)
+        model.style = _make_style("klein.safetensors")
+        assert model.is_editing
+        pictures = model.active_regions.control  # Edit has a prompt and pictures of its own
+        names = lambda: [pictures.picture_name(c) for c in pictures]  # noqa: E731
+
+        canvas = model.document.extent
+        room = Image.create(Extent(canvas.width * 2, canvas.height), fill=Qt.GlobalColor.yellow)
+        layer = pictures.add_picture(room, "Picture: room.png")
+        pictures.add_picture(Image.create(Extent(64, 64), fill=Qt.GlobalColor.red), "x")
+        assert not layer.is_visible
+        assert layer.bounds.extent == Extent(canvas.width, canvas.height // 2)  # fitted, same shape
+        assert names() == ["image 2", "image 3"]
+        model.edit_mode = False  # no canvas picture: they count from 1
+        assert names() == ["image 1", "image 2"]
+        model.edit_mode = True
+        pictures.remove(pictures[1])
+        assert names() == ["image 2"]
+
+        model.active_regions.positive = "put her in the room from image 2"
+        model.generate()
+        cond = (await _wait_for_enqueue(client))[0].conditioning
+        assert cond is not None and len(cond.control) == 1
+        sent = cond.control[0].image
+        assert sent is not None and sent.extent == layer.bounds.extent
+        assert Image.compare(sent, Image.create(sent.extent, fill=Qt.GlobalColor.yellow)) < 0.01
+        assert "image 2" in cond.positive
+
+        model.style = _make_style()  # SD 1.5: control layers, not pictures
+        assert names() == [""]

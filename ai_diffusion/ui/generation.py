@@ -19,6 +19,7 @@ from PyQt5.QtGui import (
     QColor,
     QGuiApplication,
     QIcon,
+    QImage,
     QKeyEvent,
     QKeySequence,
     QMouseEvent,
@@ -28,6 +29,7 @@ from PyQt5.QtWidgets import (
     QAction,
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QHBoxLayout,
     QListView,
     QListWidget,
@@ -997,7 +999,29 @@ class GenerationWidget(QWidget):
         self.model.active_regions.create_region_group()
 
     def add_control(self):
-        self.model.active_regions.add_control()
+        if not self.model.arch.supports_edit:
+            return self.model.active_regions.add_control()
+        # an edit model (Klein): a control layer is one more picture it sees next to the canvas
+        menu = QMenu(self)
+        menu.addAction(_("Current layer"), self.model.active_regions.add_control)
+        menu.addAction(_("From file..."), self._picture_from_file)
+        clip = QGuiApplication.clipboard().image()
+        paste = menu.addAction(_("From clipboard"), lambda: self._add_picture(clip, _("Picture (clipboard)")))
+        paste.setEnabled(not clip.isNull())
+        button = self.add_control_button
+        menu.exec_(button.mapToGlobal(QPoint(0, button.height())))
+
+    def _picture_from_file(self):
+        path, _filter = QFileDialog.getOpenFileName(
+            self, _("Add Picture"), "", _("Images") + " (*.png *.jpg *.jpeg *.webp *.bmp)"
+        )
+        if path:
+            self._add_picture(QImage(path), _("Picture") + ": " + path.replace("\\", "/").rsplit("/", 1)[-1])
+
+    def _add_picture(self, image: QImage, name: str):
+        if not image.isNull():
+            picture = Image(image.convertToFormat(QImage.Format.Format_ARGB32))
+            self.model.active_regions.active_or_root.control.add_picture(picture, name)
 
     def update_generate_options(self):
         if not self.model.has_document:
@@ -1068,6 +1092,11 @@ class GenerationWidget(QWidget):
         # settings, so Krita's inpaint modes, regions and control layers don't apply (the style
         # stays: it holds the settings button, and applies again with Forge off)
         forge = self.model.uses_forge
+        self.add_control_button.setToolTip(
+            _("Add Picture: one more image the edit model sees next to the canvas")
+            if arch.supports_edit
+            else _("Add Control Layer")
+        )
         for widget in (self.add_control_button, self.add_region_button):
             widget.setVisible(not forge)
         if forge:

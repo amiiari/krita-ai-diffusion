@@ -230,7 +230,38 @@ class ControlLayerList(QObject):
         self._layers = []
         self._model.layers.removed.connect(self._remove_layer)
 
-    def add(self):
+    def picture_name(self, control: ControlLayer):
+        """"" or what an edit model's prompt calls this control's picture ("image 2" for Klein:
+        image 1 is the canvas while editing). Every control it takes is one more picture.
+        ponytail: numbered within this list; a region's come after the main prompt's."""
+        from ..backend.workflow import layer_reference_format
+
+        word = layer_reference_format.get(self._model.arch, "")
+        refs = [c for c in self._layers if c.is_supported]
+        if not word or control not in refs:
+            return ""
+        return word.format(refs.index(control) + (2 if self._model.is_editing else 1))
+
+    def add_picture(self, image: Image, name: str):
+        """A picture for an edit model (Klein's Add Picture), in a hidden layer of its own so it
+        isn't part of the canvas; fitted inside the canvas, as Klein gets nothing bigger anyway."""
+        canvas = self._model.document.extent
+        scale = min(1.0, canvas.width / image.width, canvas.height / image.height)
+        if scale < 1:
+            size = Extent(max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+            image = Image.scale(image, size)
+        layer = self._model.layers.create(name, image, Bounds(0, 0, *image.extent), make_active=False)
+        layer.is_visible = False
+        self.add(layer)
+        return layer
+
+    def add(self, layer: Layer | None = None):
+        if layer is not None:
+            control = ControlLayer(self._model, ControlMode.reference, layer.id, len(self._layers))
+            control.mode_changed.connect(self._update_last_mode)
+            self._layers.append(control)
+            self.added.emit(control)
+            return
         layer = self._model.layers.active
         if layer.type.is_filter and layer.parent_layer and not layer.parent_layer.is_root:
             layer = layer.parent_layer

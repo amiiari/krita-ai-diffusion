@@ -511,6 +511,7 @@ class RegionPromptWidget(QWidget):
         self._prompt.negative.activated.connect(self.activated)
 
         self._control = ControlListWidget(self._regions.active_or_root.control, parent=self)
+        self._control.picture_clicked.connect(self._insert_picture)
         self._regions_above = QVBoxLayout()
         self._regions_below = QVBoxLayout()
 
@@ -555,6 +556,12 @@ class RegionPromptWidget(QWidget):
         self._prompt.region = region
         self._control.model = region.control
         self._show_inactive_regions()
+
+    def _insert_picture(self, text: str):
+        prompt = self._prompt.positive
+        before = prompt.textCursor().block().text()[: prompt.textCursor().positionInBlock()]
+        prompt.insertPlainText(text if not before or before.endswith(" ") else " " + text)
+        prompt.setFocus()
 
     def hide_positive(self, hidden: bool):
         """Stagehand's "Prompt" off: the prompts go, the main negative stays while shown."""

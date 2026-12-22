@@ -1568,6 +1568,14 @@ def build_instructions(cond: ConditioningInput, arch: Arch, inpaint: InpaintMode
     return cond.positive
 
 
+# How an edit model's prompt names its pictures (<layer:x> becomes this, numbered)
+layer_reference_format = {
+    Arch.flux2_4b: "image {}",
+    Arch.flux2_9b: "image {}",
+    Arch.qwen_e_p: "Picture {}",
+}
+
+
 def prepare_prompts(
     cond: ConditioningInput,
     style: Style,
@@ -1588,11 +1596,7 @@ def prepare_prompts(
     }
     models = style.get_models([])
     ref_layers = ref_layers or {}
-    layer_replace = {
-        Arch.flux2_4b: "image {}",
-        Arch.flux2_9b: "image {}",
-        Arch.qwen_e_p: "Picture {}",
-    }.get(arch, "")
+    layer_replace = layer_reference_format.get(arch, "")
 
     cond.style = style.style_prompt
     cond.positive = strip_prompt_comments(cond.positive)

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from PyQt5.QtCore import QMetaObject, Qt, pyqtSignal
-from PyQt5.QtGui import QResizeEvent
+from PyQt5.QtGui import QIcon, QPixmap, QResizeEvent
 from PyQt5.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -16,6 +16,7 @@ from PyQt5.QtWidgets import (
 )
 
 from ..backend.resources import ControlMode
+from ..image import Extent
 from ..localization import translate as _
 from ..model.control import ControlLayer, ControlLayerList
 from ..model.properties import Binding, bind, bind_combo, bind_toggle
@@ -87,7 +88,15 @@ class ControlWidget(QWidget):
         self.expand_button.setChecked(False)
         self.expand_button.clicked.connect(self._toggle_extended)
 
+        # An edit model (Klein) gets every Reference as one more picture next to the canvas
+        # (Picture 1): the button says which number, and a click writes it into the instruction
+        self.picture_button = QToolButton(self)
+        self.picture_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.picture_button.setAutoRaise(True)
+        self.picture_button.setVisible(False)
+
         bar_layout = QHBoxLayout()
+        bar_layout.addWidget(self.picture_button)
         bar_layout.addWidget(self.mode_select)
         bar_layout.addWidget(self.layer_select, 3)
         bar_layout.addWidget(self.generate_tool_button)
@@ -195,6 +204,8 @@ class ControlWidget(QWidget):
             control.mode_changed.connect(self._update_visibility),
             control.is_pose_vector_changed.connect(self._update_pose_utils),
             root.active_model.style_changed.connect(self._update_visibility),
+            root.active_model.edit_mode_changed.connect(self._update_visibility),
+            control.layer_id_changed.connect(self._update_visibility),
         ]
 
     def disconnect_all(self):
@@ -225,7 +236,28 @@ class ControlWidget(QWidget):
     def _add_pose_character(self):
         root.active_model.document.add_pose_character(self._control.layer)
 
+    @property
+    def picture(self):  # "image 2": what an edit model's prompt calls it
+        return self._control_list.picture_name(self._control) if self._control_list else ""
+
+    def _update_picture(self):
+        name = self.picture
+        self.picture_button.setVisible(bool(name))
+        if not name:
+            return
+        self.picture_button.setText(name[0].upper() + name[1:])
+        canvas = f" ({name.split()[0]} 1 " + _("is the canvas") + ")" if root.active_model.is_editing else ""
+        self.picture_button.setToolTip(
+            _("Click to write") + f' "{name}" ' + _("into the instruction") + canvas
+        )
+        try:
+            thumb = self._control.layer.thumbnail(Extent(32, 32))
+            self.picture_button.setIcon(QIcon(QPixmap.fromImage(thumb)))
+        except Exception:  # the layer is going away
+            pass
+
     def _update_visibility(self):
+        self._update_picture()
         is_small = self.width() < 420
         is_pose = self._control.mode is ControlMode.pose
         is_edit = root.active_model.arch.supports_edit
@@ -323,6 +355,7 @@ class ControlListWidget(QWidget):
     _model_connections: list[QMetaObject.Connection]
 
     changed = pyqtSignal()
+    picture_clicked = pyqtSignal(str)  # "image 2": for the instruction
 
     def __init__(self, model: ControlLayerList, parent=None):
         super().__init__(parent)
@@ -354,8 +387,14 @@ class ControlListWidget(QWidget):
 
     def _add_widget(self, control: ControlLayer):
         widget = ControlWidget(self._model, control, self)
+        widget.picture_button.clicked.connect(lambda: self.picture_clicked.emit(widget.picture))
         self._widgets.append(widget)
         self._layout.addWidget(widget)
+        self._renumber()
+
+    def _renumber(self):
+        for widget in self._widgets:
+            widget._update_picture()
 
     def _remove_widget(self, widget: ControlWidget | ControlLayer):
         if isinstance(widget, ControlLayer):
@@ -363,3 +402,4 @@ class ControlListWidget(QWidget):
         self._widgets.remove(widget)
         widget.disconnect_all()
         widget.deleteLater()
+        self._renumber()
