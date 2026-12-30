@@ -8,6 +8,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from itertools import product
+from pathlib import Path
 from time import time
 from typing import Any
 
@@ -60,6 +61,33 @@ if platform_tools.is_macos:
 
     if "SSL_CERT_FILE" not in os.environ:
         os.environ["SSL_CERT_FILE"] = "/etc/ssl/cert.pem"
+
+
+# the GPU queue shared with the slots and Lan (C:\gulp\Scripts\forge link)
+forge_link_url = "http://127.0.0.1:7870"
+forge_link_token = Path(r"C:\gulp\Scripts\forge link\.token")
+forge_link_max_wait = 600  # seconds a Klein edit waits for its turn before going ahead anyway
+
+# Node ids of models that are only kept in memory. comfy_session.py (C:\gulp\Scripts) ignores
+# these, or an Anima job that keeps Klein would send Lan to sleep: change both together.
+keep_prefix = "keep-"
+
+
+def _models_to_keep(graph: dict[str, dict]) -> dict[str, dict]:
+    """The model loaders and encoded prompts of a workflow, as nodes nothing asks for."""
+    kept: dict[str, dict] = {}
+    for id, node in graph.items():  # a node always comes after the ones it uses
+        type, inputs = node["class_type"], node["inputs"]
+        links = [v[0] for v in inputs.values() if isinstance(v, list)]
+        if ("Loader" in type or type == "CLIPTextEncode") and all(
+            keep_prefix + link in kept for link in links
+        ):
+            inputs = {
+                k: [keep_prefix + v[0], v[1]] if isinstance(v, list) else v
+                for k, v in inputs.items()
+            }
+            kept[keep_prefix + id] = {**node, "inputs": inputs}
+    return kept
 
 
 @dataclass
@@ -125,7 +153,7 @@ class Progress:
         if msg["type"] == "executing":
             self._nodes += 1
         elif msg["type"] == "execution_cached":
-            self._nodes += len(msg["data"]["nodes"])
+            self._nodes += sum(not n.startswith(keep_prefix) for n in msg["data"]["nodes"])
         elif msg["type"] == "progress":
             self._samples += 1
 
@@ -155,6 +183,7 @@ class ComfyClient(Client):
         self._messages: asyncio.Queue[ClientMessage] = asyncio.Queue()
         self._queue: ClientJobQueue[JobInfo] = ClientJobQueue()
         self._is_connected = False
+        self._recent_models: dict[str, dict] = {}  # checkpoint -> _models_to_keep, latest last
 
         self._requests.add_header("ngrok-skip-browser-warning", "69420")
         self._requests.add_header("skip_zrok_interstitial", "69420")
@@ -311,12 +340,16 @@ class ComfyClient(Client):
         job.node_count = workflow.node_count
         job.sample_count = workflow.sample_count
         data = {
-            "prompt": workflow.root,
+            "prompt": self._keep_previous_models(job.work, workflow.root),
             "client_id": self._id,
             "prompt_id": job.id,
         }
         self._waiting_job.set(job)
         try:
+            if job.work.models and job.work.models.version.is_flux2:
+                await self._wait_for_slots(job)
+                if self._waiting_job.peek() is not job:
+                    return  # cancelled while it waited
             result = await self._post("prompt", data)
             if result["prompt_id"] != job.id:
                 log.error(f"Prompt ID mismatch: {result['prompt_id']} != {job.id}")
@@ -324,6 +357,43 @@ class ComfyClient(Client):
         except Exception:
             self._waiting_job.clear()
             raise
+
+    def _keep_previous_models(self, work: WorkflowInput, graph: dict[str, dict]):
+        """ComfyUI forgets every model the next job doesn't mention, so going back and forth
+        between two styles (Anima and its Klein edit style) read both from disk each time. Name
+        the previous style's models too: they're never run, only kept."""
+        if not work.models:
+            return graph
+        current = _models_to_keep(graph)
+        self._recent_models.pop(work.models.checkpoint, None)
+        previous = dict(list(self._recent_models.items())[-1:])  # just one: 5-18 GB of RAM
+        self._recent_models = {**previous, work.models.checkpoint: current}
+        for models in previous.values():
+            graph = {**graph, **models}
+        return graph
+
+    async def _wait_for_slots(self, job: JobInfo):
+        """Hold a Klein edit while someone else (a forge link slot, Lan) is generating on
+        this GPU. Asking also keeps the next one from starting. No forge link running, or
+        any other trouble with it, or no turn within forge_link_max_wait: the edit just goes
+        ahead."""
+        if not parse_url(self.url).startswith(("http://127.0.0.1", "http://localhost")):
+            return
+        deadline = time() + forge_link_max_wait
+        while self._waiting_job.peek() is job:
+            try:
+                auth = forge_link_token.read_text(encoding="utf-8").strip()
+                turn = await self._requests.http("POST", f"{forge_link_url}/edit", {"auth": auth}, 10)
+            except (OSError, NetworkError) as e:
+                log.info(f"forge link not asked for a turn: {e}")
+                return
+            if not isinstance(turn, dict) or turn.get("granted", True):
+                return
+            if time() >= deadline:
+                log.warning(f"{job} goes ahead: {turn.get('holder')} still generating")
+                return
+            log.info(f"{job} waits: {turn.get('holder')} is generating")
+            await asyncio.sleep(1)
 
     async def _listen(self):
         url = websocket_url(self.url)

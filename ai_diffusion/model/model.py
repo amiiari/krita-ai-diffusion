@@ -175,6 +175,7 @@ class DocumentModel(QObject, ObservableProperties):
         # Metadata the document's file had when it was opened. Saving overwrites the file, so
         # it has to be captured up front to be able to preserve it.
         self.source_metadata: str = ""
+        self.source_text: dict[str, str] = {}  # all its text chunks (eg. ComfyUI prompt/workflow)
         self._forge_cancelled: set[str] = set()  # Forge jobs cancelled while Forge still runs them
         self.generate_seed()
         self.jobs = JobQueue()
@@ -251,6 +252,7 @@ class DocumentModel(QObject, ObservableProperties):
         mask = self._doc.selection_mask()
         seed = self.seed if self.fixed_seed else workflow.generate_seed()
         job_id = f"forge-{uuid.uuid4()}"
+        count = self.batch_count  # the slider can move while Forge works
         request = stagehand.payload(
             self.stagehand.infotext(positive, negative),
             self._get_current_image(Bounds(0, 0, *extent)).to_base64(),
@@ -259,7 +261,7 @@ class DocumentModel(QObject, ObservableProperties):
             seed,
             *extent,
             job_id,
-            count=self.batch_count,
+            count=count,
         )
         selection = self._doc.selection_bounds if mask else None
         name = stagehand.job_name(self._stagehand_cards(selection), self.strength, mask is not None)
@@ -283,8 +285,11 @@ class DocumentModel(QObject, ObservableProperties):
             # with a batch, Forge may put a grid of them first
             first = info.get("index_of_first_image", 0)
             images = ImageCollection(
-                Image.from_base64(b) for b in result["images"][first : first + self.batch_count]
+                Image.from_base64(b) for b in result["images"][first : first + count]
             )
+            if mask:  # Forge hands back the whole image: keep only what it repainted
+                # 12: past the reach of the mask blur of 4 Forge composites with (stagehand.py)
+                images = ImageCollection(Image.cut_out(img, mask, grow=12) for img in images)
             job.params.metadata["forge_infotexts"] = info.get("infotexts", [])[first:]
         except Exception as e:
             self.handle_message(ClientMessage(ClientEvent.error, job_id, error=f"Forge: {e}"))
@@ -441,6 +446,12 @@ class DocumentModel(QObject, ObservableProperties):
         job_params.metadata["loras"] = [{"name": l.name, "weight": l.strength} for l in loras]
         job_params.metadata["strength"] = strength
         job_params.metadata["edit"] = self.is_editing
+        if self.stagehand and not dryrun:  # for the PNG info: prompts and cards as they are now
+            job_params.metadata["stagehand"] = {
+                "prompt": self.regions.positive,
+                "negative_prompt": self.regions.negative,
+                "state": self.stagehand.to_json(),
+            }
         return input, job_params, original_conditioning
 
     async def enqueue_jobs(
@@ -762,11 +773,12 @@ class DocumentModel(QObject, ObservableProperties):
             self._connection.cancel(to_cancel)
         if active and self.jobs.any_executing():
             executing = [j.id for j in self.jobs if j.state is JobState.executing and j.id]
-            if forge_jobs := [id for id in executing if id.startswith("forge-")]:
+            forge_jobs = [id for id in executing if id.startswith("forge-")]
+            if forge_jobs:
                 # one still waiting in Forge's queue runs anyway; its result is dropped
                 self._forge_cancelled.update(forge_jobs)
                 eventloop.run(_report_errors(self, _interrupt_forge(forge_jobs)))
-            else:
+            if len(forge_jobs) < len(executing):
                 self._connection.interrupt()
 
     def clear_queued(self):
@@ -1772,11 +1784,13 @@ def job_metadata(model: DocumentModel, job: Job, index: int = 0):
     positive, negative, generation = stagehand.sections(text)
     if model.stagehand:
         # the main prompts as typed: the job's have the cards' text merged in (plain_prompts)
+        prompt, negative_prompt = model.regions.positive, model.regions.negative
+        state = model.stagehand
+        if saved := job.params.metadata.get("stagehand"):  # older jobs: what's there now
+            prompt, negative_prompt = saved["prompt"], saved["negative_prompt"]
+            state = stagehand.State.from_json(saved["state"])
         return stagehand.infotext(
-            model.regions.positive,
-            model.regions.negative,
-            model.stagehand.cards,
-            model.stagehand.settings or generation,
+            prompt, negative_prompt, state.cards, state.settings or generation
         )
     if source := stagehand.sections(model.source_metadata)[2]:
         if job.params.metadata.get("edit"):  # a Klein instruction isn't a prompt Forge can rerun

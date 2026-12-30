@@ -18,7 +18,7 @@ from ai_diffusion.backend.api import WorkflowInput, WorkflowKind
 from ai_diffusion.backend.client import CheckpointInfo, ClientEvent, ClientMessage
 from ai_diffusion.backend.resources import Arch, ControlMode
 from ai_diffusion.document import KritaDocument
-from ai_diffusion.image import BlendMode, Bounds, Extent, Image, ImageCollection
+from ai_diffusion.image import BlendMode, Bounds, Extent, Image, ImageCollection, Mask
 from ai_diffusion.layer import Layer, LayerType
 from ai_diffusion.model.connection import Connection, ConnectionState
 from ai_diffusion.model.custom_workflow import WorkflowCollection
@@ -898,8 +898,8 @@ async def test_klein_pictures_are_numbered_and_sent(workflows_dir: Path):
         assert not layer.is_visible
         assert layer.bounds.extent == Extent(canvas.width, canvas.height // 2)  # fitted, same shape
         assert names() == ["image 2", "image 3"]
-        model.edit_mode = False  # no canvas picture: they count from 1
-        assert names() == ["image 1", "image 2"]
+        model.edit_mode = False  # whether the canvas is image 1 is only known when generating
+        assert names() == ["", ""]
         model.edit_mode = True
         pictures.remove(pictures[1])
         assert names() == ["image 2"]
@@ -915,3 +915,36 @@ async def test_klein_pictures_are_numbered_and_sent(workflows_dir: Path):
 
         model.style = _make_style()  # SD 1.5: control layers, not pictures
         assert names() == [""]
+
+
+def test_cut_out_keeps_the_selection_and_its_blur_margin():
+    mask = Image.from_packed_bytes(
+        QByteArray(Mask.rectangle(Bounds(30, 30, 1, 1), Bounds(0, 0, 63, 64)).to_image().data),
+        Extent(63, 64),
+        channels=1,
+    )
+    result = Image.cut_out(Image.create(Extent(63, 64), fill=Qt.GlobalColor.red), mask, grow=12)
+    alpha = lambda x, y: result.pixel(x, y)[3]  # noqa: E731
+    assert all(alpha(x, 30) == 255 for x in range(18, 43)) and alpha(18, 18) == 255
+    assert alpha(17, 30) == 0 and alpha(43, 30) == 0 and alpha(30, 43) == 0
+    assert result.pixel(30, 30)[:3] == (255, 0, 0)
+
+
+@qtapp
+async def test_repoint_layers(workflows_dir: Path):
+    """Add base layer replaces the bottom layer with a copy: what pointed at it follows."""
+    from ai_diffusion.base_layer import repoint_layers
+
+    krita_doc = Krita.instance().openDocument("test")
+    async with _model_env(krita_doc, workflows_dir) as (model, _client):
+        old = model.layers.create("old")
+        new = model.layers.create("new")
+        model.edit_regions.control.add(old)
+        region = model.regions.emplace()
+        region.link(old)
+        region.control.add(old)
+        await asyncio.sleep(0.1)
+        repoint_layers(model, {old.id: new.id})
+        assert model.edit_regions.control[0].layer_id == new.id
+        assert region.control[0].layer_id == new.id
+        assert region.layer_ids == new.id.toString()

@@ -16,6 +16,7 @@ from ai_diffusion.model.connection import Connection
 from ai_diffusion.model.custom_workflow import WorkflowCollection
 from ai_diffusion.model.jobs import Job, JobKind, JobParams, JobState
 from ai_diffusion.model.model import DocumentModel, InpaintContext, QueueMode
+from ai_diffusion.model.root import root
 from ai_diffusion.persistence import ModelSync, RecentlyUsedSync
 from ai_diffusion.settings import Settings
 from ai_diffusion.style import Style
@@ -228,3 +229,54 @@ async def test_history(workflows_dir: Path):
     # Pixel values should be close to the originals (allow for WebP compression rounding)
     assert Image.compare(restored_a, img_a) < 0.02
     assert Image.compare(restored_b, img_b) < 0.02
+
+
+def test_krita_save_keeps_every_png_text_chunk(tmp_path: Path):
+    """Krita drops all text chunks on save: a ComfyUI render's prompt + workflow must come back
+    byte-identical (even with metadata export off), and parameters as before."""
+    from types import SimpleNamespace
+
+    from PIL import Image as PILImage
+    from PIL.PngImagePlugin import PngInfo
+
+    from ai_diffusion.persistence import export_prompt_to_file
+    from ai_diffusion.settings import settings
+
+    original = {"prompt": '{"3": {"class_type": "KSampler"}}', "workflow": '{"nodes": ["é"]}',
+                "parameters": "a girl\nSteps: 30"}
+    info = PngInfo()
+    for k, v in original.items():
+        info.add_text(k, v)
+    f = tmp_path / "keeper.png"
+    PILImage.new("RGB", (4, 4)).save(f, pnginfo=info)
+    model = SimpleNamespace(source_text=Image.read_png_text(f), source_metadata=original["parameters"],
+                            jobs=SimpleNamespace(last_applied=lambda: None))
+    for export in (True, False):
+        PILImage.new("RGB", (4, 4), "red").save(f)  # what Krita's Ctrl+S leaves
+        old, settings.save_document_metadata = settings.save_document_metadata, export
+        try:
+            export_prompt_to_file(model, str(f))
+        finally:
+            settings.save_document_metadata = old
+        with PILImage.open(f) as img:
+            img.load()
+            text = dict(img.text)
+        expect = original if export else {k: v for k, v in original.items() if k != "parameters"}
+        assert text == expect
+
+
+@qtapp
+async def test_edit_pictures_are_saved(workflows_dir: Path, monkeypatch):
+    """Klein's Add Picture controls (edit_regions) come back with the document."""
+    krita_doc = Krita.instance().openDocument("test")
+    model1 = _make_model(krita_doc, workflows_dir)
+    monkeypatch.setattr(root, "_connection", Connection(), raising=False)  # controls ask it
+    sync1 = ModelSync(model1)
+    model1.edit_regions.control.add_picture(Image.create(Extent(64, 64), fill=0xFFFF0000), "p")
+    sync1._save()
+
+    model2 = _make_model(krita_doc, workflows_dir)
+    _sync2 = ModelSync(model2)
+    assert len(model2.edit_regions.control) == 1
+    assert model2.edit_regions.control[0].layer_id == model1.edit_regions.control[0].layer_id
+    assert len(model2.regions.control) == 0

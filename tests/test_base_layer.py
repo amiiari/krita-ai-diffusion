@@ -77,3 +77,25 @@ def test_put_at_bottom_never_re_adds():
     root2.addChildNode(only, None)
     kept = put_at_bottom(root2, _KritaNode("base"), list(root2.children), only)
     assert kept is root2.children[1] and kept.name() == "Hires"
+
+    # a group at the bottom: it and the active layer inside it get new ids, reported before removal
+    root3, group, child = _KritaNode("root"), _KritaNode("group"), _KritaNode("child")
+    root3.addChildNode(group, None)
+    group.addChildNode(child, None)
+
+    def duplicate():
+        copy = _KritaNode("group")
+        copy.addChildNode(_KritaNode("child"), None)
+        return copy
+
+    group.duplicate = duplicate
+    moved = {}
+
+    def replaced(ids):
+        assert group in root3.children
+        moved.update(ids)
+
+    kept = put_at_bottom(root3, _KritaNode("base"), [group], child, replaced)
+    new_group = root3.children[1]
+    assert kept is new_group.children[0]
+    assert moved == {group.uniqueId(): new_group.uniqueId(), child.uniqueId(): kept.uniqueId()}

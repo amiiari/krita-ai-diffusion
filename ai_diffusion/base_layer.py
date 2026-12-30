@@ -45,7 +45,7 @@ def base_image(doc_path: str) -> str | None:
     return None
 
 
-def put_at_bottom(root, layer, nodes, active):
+def put_at_bottom(root, layer, nodes, active, replaced=None):
     """Add `layer` under every node in `nodes` (root's children, bottom first). Returns the
     layer to keep active: `active`, or the copy that replaced it.
 
@@ -53,7 +53,10 @@ def put_at_bottom(root, layer, nodes, active):
     layer out and adding that same node back over the new one made Krita re-parent a layer it
     still thought had a parent (SAFE ASSERTs "!m_d->parent || !parent" and "aboveThis", 8 times
     2026-10-30..11-01). So nothing is ever re-added: the layer goes in above the bottom one, a
-    fresh copy of the bottom one above that, and the original is removed."""
+    fresh copy of the bottom one above that, and the original is removed.
+
+    The copy (and every layer inside it) has a new id: `replaced` gets {old id: new id} while
+    both are still there, to move whatever pointed at the old ones."""
     if not nodes:
         root.addChildNode(layer, None)
         return active
@@ -62,10 +65,45 @@ def put_at_bottom(root, layer, nodes, active):
     copy = bottom.duplicate()
     copy.setName(bottom.name())
     root.addChildNode(copy, layer)
+    copies = _pairs(bottom, copy)
+    if replaced:
+        replaced({old.uniqueId(): new.uniqueId() for old, new in copies})
+    if active is not None:
+        active = next((new for old, new in copies if old.uniqueId() == active.uniqueId()), active)
     bottom.remove()
-    if active is not None and active.uniqueId() == bottom.uniqueId():
-        return copy
     return active
+
+
+def _pairs(node, copy):
+    """(original, duplicate) for a node and everything inside it."""
+    pairs = [(node, copy)]
+    kids, copies = node.childNodes(), copy.childNodes()
+    if len(kids) != len(copies):     # a child type duplicate() skipped: pairing by order would mix them up
+        return pairs
+    for child, child_copy in zip(kids, copies):
+        pairs += _pairs(child, child_copy)
+    return pairs
+
+
+def repoint_layers(model, ids: dict):
+    """Controls, region links and the inpaint context follow layers that got a new id. Does not
+    refresh the layer list: that would drop the old ids' controls before they've moved."""
+    for root_region in (model.regions, model.edit_regions):
+        regions = list(root_region)
+        for control_list in [root_region.control, *(r.control for r in regions)]:
+            for control in list(control_list):
+                if control.layer_id in ids:
+                    control.layer_id = ids[control.layer_id]
+        for region in regions:
+            links = region.layer_ids
+            for old, new in ids.items():
+                links = links.replace(old.toString(), new.toString())
+            region.layer_ids = links
+    if model.inpaint.context_layer_id in ids:
+        model.inpaint.context_layer_id = ids[model.inpaint.context_layer_id]
+    animation = getattr(model, "animation", None)
+    if animation is not None and animation.target_layer in ids:
+        animation.target_layer = ids[animation.target_layer]
 
 
 def add_base_layer(doc) -> str:
@@ -106,7 +144,16 @@ def add_base_layer(doc) -> str:
 
     layer = doc.createNode(LAYER_NAME, "paintlayer")
     layer.setPixelData(pixels, 0, 0, w, h)
-    active = put_at_bottom(doc.rootNode(), layer, doc.topLevelNodes(), doc.activeNode())
+    from .document import KritaDocument
+    from .model.root import root
+
+    # the button's document is the active one; look its model up without creating one (that would
+    # start syncing and importing prompts) - with no model nothing points at the old layers
+    kdoc = KritaDocument.active_instance()
+    model = next((m for m in root.models if kdoc and m.document == kdoc), None)
+    replaced = (lambda ids: repoint_layers(model, ids)) if model else None
+    nodes = doc.topLevelNodes()
+    active = put_at_bottom(doc.rootNode(), layer, nodes, doc.activeNode(), replaced)
     doc.waitForDone()
     doc.refreshProjection()
     if active is not None:

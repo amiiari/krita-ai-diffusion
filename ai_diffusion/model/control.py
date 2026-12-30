@@ -238,9 +238,11 @@ class ControlLayerList(QObject):
 
         word = layer_reference_format.get(self._model.arch, "")
         refs = [c for c in self._layers if c.is_supported]
-        if not word or control not in refs:
+        # Edit off: an inpaint instruction can still make the canvas image 1, which is only
+        # known when generating, so no number is offered then
+        if not word or control not in refs or not self._model.is_editing:
             return ""
-        return word.format(refs.index(control) + (2 if self._model.is_editing else 1))
+        return word.format(refs.index(control) + 2)
 
     def add_picture(self, image: Image, name: str):
         """A picture for an edit model (Klein's Add Picture), in a hidden layer of its own so it

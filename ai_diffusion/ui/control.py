@@ -246,7 +246,7 @@ class ControlWidget(QWidget):
         if not name:
             return
         self.picture_button.setText(name[0].upper() + name[1:])
-        canvas = f" ({name.split()[0]} 1 " + _("is the canvas") + ")" if root.active_model.is_editing else ""
+        canvas = f" ({name.split()[0]} 1 " + _("is the canvas") + ")"
         self.picture_button.setToolTip(
             _("Click to write") + f' "{name}" ' + _("into the instruction") + canvas
         )

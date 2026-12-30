@@ -36,7 +36,7 @@ class Bridge(QObject):
         self._bridge.start(1000)
 
     def save_all(self):
-        saved, unchanged, skipped = 0, 0, 0
+        saved, unchanged, skipped, failed = 0, 0, 0, []
         for doc in Krita.instance().documents():
             name = doc.fileName() or ""
             if not name.lower().endswith(".ora"):
@@ -47,19 +47,24 @@ class Bridge(QObject):
                 continue
             doc.setBatchmode(True)
             try:
-                doc.save()
+                ok = doc.save()
                 doc.waitForDone()
-                saved += 1
+                if ok:
+                    saved += 1
+                else:
+                    failed.append(os.path.basename(name))
             finally:
                 doc.setBatchmode(False)
         parts = [f"saved {saved}"]
+        if failed:
+            parts.append(f"FAILED: {', '.join(failed)}")
         if unchanged:
             parts.append(f"{unchanged} unchanged")
         if skipped:
             parts.append(f"{skipped} non-ora skipped")
         self.status = " · ".join(parts)
         self.status_changed.emit(self.status)
-        return {"saved": saved, "unchanged": unchanged, "skipped": skipped}
+        return {"saved": saved, "unchanged": unchanged, "skipped": skipped, "failed": failed}
 
     def _poll_bridge(self):
         if not os.path.exists(BRIDGE_REQUEST):
@@ -96,7 +101,7 @@ class Bridge(QObject):
             else:
                 res = self.save_all()
         except Exception as e:
-            res = {"saved": 0, "unchanged": 0, "skipped": 0, "error": str(e)}
+            res = {"saved": 0, "unchanged": 0, "skipped": 0, "failed": [], "error": str(e)}
         if res is not None:  # None: the action writes its own result later
             self._write_result(res)
 

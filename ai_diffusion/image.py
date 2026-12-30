@@ -436,6 +436,33 @@ class Image:
         return Image(img._qimage.copy(*bounds))
 
     @staticmethod
+    def cut_out(img: Image, mask: Image, grow: int):
+        """img, transparent further than `grow` pixels from everything `mask` selects."""
+        assert mask.is_mask
+        selected = bytes(mask.data).translate(b"\0" + b"\xff" * 255)
+        hard = Image.from_packed_bytes(QByteArray(selected), mask.extent, channels=1)._qimage
+        reached = 0
+        while reached < grow:  # dilate in growing steps that leave no gaps
+            step = min(2 * reached + 1, grow - reached)
+            source = hard.copy()
+            painter = QPainter(hard)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Lighten)
+            for dx in (-step, 0, step):
+                for dy in (-step, 0, step):
+                    painter.drawImage(dx, dy, source)
+            painter.end()
+            reached += step
+        alpha = Image.scale(Image(hard), img.extent)._qimage
+        alpha = alpha.convertToFormat(QImage.Format.Format_Grayscale8)  # scaling may change it
+        alpha.reinterpretAsFormat(QImage.Format.Format_Alpha8)
+        result = img._qimage.convertToFormat(QImage.Format.Format_ARGB32)
+        painter = QPainter(result)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+        painter.drawImage(0, 0, alpha)
+        painter.end()
+        return Image(result)
+
+    @staticmethod
     def _mask_op(lhs: Image, rhs: Image, mode: QPainter.CompositionMode):
         assert extent_equal(lhs._qimage, rhs._qimage)
         assert lhs.is_mask and rhs.is_mask
@@ -451,14 +478,16 @@ class Image:
         return Image(result)
 
     @staticmethod
-    def save_png_w_itxt(img_path: str | Path, png_data: bytes, keyword: str, text: str):
+    def save_png_w_itxt(
+        img_path: str | Path, png_data: bytes, keyword: str, text: str, plain: bool = False
+    ):
         """Write png_data to img_path with an iTXt chunk `keyword` (after IHDR). The file is
         built in memory and swapped in, so a failure mid-write can't cost the image."""
         if png_data[:8] != b"\x89PNG\r\n\x1a\n":
             raise ValueError("Not a valid PNG file")
 
         keyword_bytes = keyword.encode("latin1")
-        itxt_data = (
+        kind, itxt_data = b"iTXt", (
             keyword_bytes
             + b"\x00"
             + b"\x00"  # compression flag: 0 (not compressed)
@@ -467,8 +496,13 @@ class Image:
             + b"\x00"  # translated keyword: empty
             + text.encode("utf-8")
         )
-        itxt = struct.pack(">I", len(itxt_data)) + b"iTXt" + itxt_data
-        itxt += struct.pack(">I", zlib.crc32(b"iTXt" + itxt_data) & 0xFFFFFFFF)
+        if plain:  # tEXt when latin-1 fits, as PIL/ComfyUI write it (some readers only take tEXt)
+            try:
+                kind, itxt_data = b"tEXt", keyword_bytes + b"\x00" + text.encode("latin1")
+            except UnicodeEncodeError:
+                pass
+        itxt = struct.pack(">I", len(itxt_data)) + kind + itxt_data
+        itxt += struct.pack(">I", zlib.crc32(kind + itxt_data) & 0xFFFFFFFF)
 
         out = bytearray(png_data[:8])
         offset = 8
@@ -524,11 +558,15 @@ class Image:
 
             try:
                 keyword, rest = chunk_data.split(b"\x00", 1)
-                if chunk_type == b"tEXt":
-                    text = rest.decode("utf-8", errors="replace")
-                elif chunk_type == b"zTXt":
-                    # rest = compression method (1 byte) + compressed text
-                    text = zlib.decompress(rest[1:]).decode("utf-8", errors="replace")
+                # tEXt/zTXt are latin-1 by spec (PIL/ComfyUI write them so); some tools put
+                # UTF-8 in them anyway, so try that first.
+                if chunk_type in (b"tEXt", b"zTXt"):
+                    # zTXt: rest = compression method (1 byte) + compressed text
+                    raw = rest if chunk_type == b"tEXt" else zlib.decompress(rest[1:])
+                    try:
+                        text = raw.decode("utf-8")
+                    except UnicodeDecodeError:
+                        text = raw.decode("latin1")
                 else:  # iTXt
                     # rest = flag + method + language\0 + translated keyword\0 + text
                     compressed = rest[0] == 1

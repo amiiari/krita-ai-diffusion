@@ -160,6 +160,7 @@ class ModelSync:
         state["root"] = _serialize(model.regions)
         state["edit"] = _serialize(model.edit_regions)
         state["control"] = [_serialize(c) for c in model.regions.control]
+        state["edit_control"] = [_serialize(c) for c in model.edit_regions.control]
         state["stagehand"] = model.stagehand.to_json() if model.stagehand else None
         state["regions"] = []
         for region in model.regions:
@@ -184,6 +185,8 @@ class ModelSync:
             model.stagehand = stagehand.State.from_json(cards)
         for control_state in state.get("control", []):
             _deserialize(model.regions.control.emplace(), control_state)
+        for control_state in state.get("edit_control", []):  # Klein's Add Picture
+            _deserialize(model.edit_regions.control.emplace(), control_state)
         for region_state in state.get("regions", []):
             region = model.regions.emplace()
             _deserialize(region, region_state)
@@ -406,6 +409,7 @@ def import_prompt_from_file(model: DocumentModel):
         return
 
     model.source_metadata = ""
+    model.source_text = dict(image_text)
     if text := image_text.get("parameters"):
         apply_parameters(model, text)
         return
@@ -456,30 +460,27 @@ def apply_parameters(model: DocumentModel, text: str):
 
 
 def export_prompt_to_file(model: DocumentModel, filename: str):
-    """Embed generation parameters into a PNG the user just saved from Krita (eg. Ctrl+S).
+    """Put text chunks back into a PNG the user just saved from Krita (eg. Ctrl+S).
 
-    Krita writes the file itself and does not know about diffusion metadata, so the chunk is
-    added afterwards. Parameters come from the last generation applied to the canvas, which is
-    what the saved pixels depict. Failing that (eg. an image opened from another tool and only
-    edited here) the metadata the document was opened with is preserved instead, since Krita
-    would otherwise drop it."""
-    if not settings.save_document_metadata or not filename.lower().endswith(".png"):
+    Krita writes the file itself and drops every text chunk. The file's own chunks (eg. a
+    ComfyUI render's prompt + workflow) are always restored. "parameters" comes from the last
+    generation applied to the canvas, which is what the saved pixels depict, or failing that
+    the one the document was opened with; that part follows settings.save_document_metadata."""
+    if not filename.lower().endswith(".png"):
         return
-
-    if job := model.jobs.last_applied():
-        index = next((i for i, used in job.in_use.items() if used), 0)
-        metadata = job_metadata(model, job, index)
-        source = "last applied generation"
-    else:
-        metadata = model.source_metadata
-        source = "original file"
-    if not metadata:
-        return
-
+    chunks = {k: v for k, v in getattr(model, "source_text", {}).items() if k != "parameters"}
+    if settings.save_document_metadata:
+        if job := model.jobs.last_applied():
+            index = next((i for i, used in job.in_use.items() if used), 0)
+            chunks["parameters"] = job_metadata(model, job, index)
+        elif model.source_metadata:
+            chunks["parameters"] = model.source_metadata
     try:
-        png_data = Path(filename).read_bytes()
-        Image.save_png_w_itxt(filename, png_data, "parameters", metadata)
-        log.info(f"Embedded metadata ({source}) into {filename}")
+        for keyword, text in chunks.items():
+            png_data = Path(filename).read_bytes()
+            Image.save_png_w_itxt(filename, png_data, keyword, text, plain=keyword != "parameters")
+        if chunks:
+            log.info(f"Embedded metadata ({', '.join(chunks)}) into {filename}")
     except Exception as e:
         log.warning(f"Failed to write PNG metadata to {filename}: {e}")
 

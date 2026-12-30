@@ -15,7 +15,7 @@ def process_python_events():
 
 def setup():
     assert _timer is not None
-    _timer.setInterval(20)
+    _timer.setInterval(5)  # 20 added about 0.25 s to every job
     _timer.timeout.connect(process_python_events)
     _timer.start()
 
