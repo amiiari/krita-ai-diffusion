@@ -12,6 +12,24 @@ is_macos = sys.platform == "darwin"
 is_linux = not is_windows and not is_macos
 platform_id = "windows" if is_windows else "macos" if is_macos else "linux"
 
+brave = Path("C:/Program Files/BraveSoftware/Brave-Browser/Application/brave.exe")
+
+
+def open_links_in_brave():
+    """Web links (buttons and clickable text) open in Brave instead of Windows' default browser."""
+    from PyQt5.QtCore import QCoreApplication, QObject, QUrl, pyqtSlot
+    from PyQt5.QtGui import QDesktopServices
+
+    class BraveLinks(QObject):  # Qt ignores a plain function here, without an error
+        @pyqtSlot(QUrl)
+        def open_link(self, url: QUrl):
+            subprocess.Popen([str(brave), bytes(url.toEncoded()).decode()])
+
+    if is_windows and brave.exists():
+        links = BraveLinks(QCoreApplication.instance())  # the app keeps it alive
+        for scheme in ("http", "https"):
+            QDesktopServices.setUrlHandler(scheme, links, "open_link")
+
 
 if is_linux:
     import ctypes

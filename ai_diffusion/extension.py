@@ -11,6 +11,7 @@ from .captions.docker import CaptionsDocker
 from .model.model import Workspace
 from .model.root import root
 from .persistence import export_prompt_to_file
+from .platform_tools import open_links_in_brave
 from .settings import settings
 from .ui import actions
 from .ui.diffusion import ImageDiffusionWidget
@@ -44,6 +45,7 @@ class AIToolsExtension(Extension):
                 f"and settings. Detected installation path is: {pykrita_dir}"
             )
 
+        open_links_in_brave()
         eventloop.setup()
         settings.load()
         root.init()
